@@ -1,0 +1,1093 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Air String Synth — Hand-Tracking Air Harp</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <!-- MediaPipe Hands & Camera Utils -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+  <style>
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: #050814;
+      color: #f8fafc;
+      overflow: hidden;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .font-mono-hud {
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    /* Custom subtle scrollbar for HUD log */
+    .hud-scroll::-webkit-scrollbar {
+      width: 4px;
+    }
+    .hud-scroll::-webkit-scrollbar-track {
+      background: rgba(15, 23, 42, 0.4);
+    }
+    .hud-scroll::-webkit-scrollbar-thumb {
+      background: rgba(56, 189, 248, 0.4);
+      border-radius: 9999px;
+    }
+
+    /* Glowing button pulse */
+    @keyframes glowPulse {
+      0%, 100% { box-shadow: 0 0 18px rgba(56, 189, 248, 0.45); }
+      50% { box-shadow: 0 0 32px rgba(56, 189, 248, 0.85); }
+    }
+    .btn-glow {
+      animation: glowPulse 2.4s infinite ease-in-out;
+    }
+  </style>
+</head>
+<body class="w-screen h-screen relative overflow-hidden bg-slate-950">
+
+  <!-- Hidden Video Element for MediaPipe -->
+  <video id="webcam-video" class="hidden" playsinline autoplay muted></video>
+
+  <!-- Main Full-Screen Interactive Canvas -->
+  <canvas id="stage-canvas" class="block w-full h-full cursor-crosshair"></canvas>
+
+  <!-- Top Floating Control Bar -->
+  <header id="top-bar" class="fixed top-3 left-3 right-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none opacity-0 transition-opacity duration-500">
+    <!-- Brand & Mode Badge -->
+    <div class="pointer-events-auto flex items-center gap-2.5 bg-slate-900/75 backdrop-blur-md border border-cyan-500/30 rounded-2xl px-3.5 py-2 shadow-lg">
+      <div class="w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-[0_0_10px_#22d3ee]"></div>
+      <span class="font-semibold text-sm sm:text-base tracking-tight text-white">Air String Synth</span>
+      <span id="mode-badge" class="text-[11px] font-mono-hud px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-400/30">
+        CAM
+      </span>
+    </div>
+
+    <!-- Sound & Scale Selectors -->
+    <div class="pointer-events-auto flex flex-wrap items-center gap-2 bg-slate-900/75 backdrop-blur-md border border-slate-700/70 rounded-2xl px-3 py-1.5 shadow-lg">
+      <div class="flex items-center gap-1.5">
+        <label for="preset-select" class="text-xs text-slate-400 hidden sm:inline">เสียง:</label>
+        <select id="preset-select" class="bg-slate-800/90 text-cyan-200 text-xs sm:text-sm rounded-xl px-2.5 py-1.5 border border-slate-700 focus:outline-none focus:border-cyan-400 cursor-pointer">
+          <option value="harp">Harp (พิณ)</option>
+          <option value="synth">Synth (ซินธ์)</option>
+          <option value="guitar">Guitar (กีตาร์)</option>
+        </select>
+      </div>
+
+      <div class="w-px h-5 bg-slate-700/80"></div>
+
+      <div class="flex items-center gap-1.5">
+        <label for="scale-select" class="text-xs text-slate-400 hidden sm:inline">สเกล:</label>
+        <select id="scale-select" class="bg-slate-800/90 text-cyan-200 text-xs sm:text-sm rounded-xl px-2.5 py-1.5 border border-slate-700 focus:outline-none focus:border-cyan-400 cursor-pointer">
+          <option value="pentatonic">C Pentatonic</option>
+          <option value="major">C Major</option>
+          <option value="minor">A Minor</option>
+        </select>
+      </div>
+
+      <div class="w-px h-5 bg-slate-700/80 hidden sm:block"></div>
+
+      <button id="btn-toggle-mode" class="text-xs px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600/70 transition cursor-pointer" title="สลับโหมดกล้อง / เมาส์">
+        สลับโหมด
+      </button>
+    </div>
+  </header>
+
+  <!-- Bottom-Left Action Toolbar -->
+  <div id="bottom-toolbar" class="fixed bottom-4 left-3 sm:left-4 z-20 flex flex-wrap items-center gap-2 pointer-events-none opacity-0 transition-opacity duration-500 max-w-[calc(100vw-24px)] sm:max-w-lg">
+    <button id="btn-spawn-4" class="pointer-events-auto flex items-center gap-1.5 bg-cyan-500/20 hover:bg-cyan-500/35 active:scale-95 text-cyan-200 border border-cyan-400/50 backdrop-blur-md rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm font-medium shadow-lg transition cursor-pointer">
+      <span>✨</span>
+      <span>+ วางสาย 4 เส้น (Air Harp)</span>
+    </button>
+
+    <button id="btn-add-1" class="pointer-events-auto flex items-center gap-1.5 bg-slate-900/75 hover:bg-slate-800/90 active:scale-95 text-slate-100 border border-slate-600/60 backdrop-blur-md rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm font-medium shadow-lg transition cursor-pointer">
+      <span>+ เพิ่มสาย</span>
+    </button>
+
+    <button id="btn-clear" class="pointer-events-auto flex items-center gap-1.5 bg-rose-500/20 hover:bg-rose-500/35 active:scale-95 text-rose-200 border border-rose-400/40 backdrop-blur-md rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm font-medium shadow-lg transition cursor-pointer">
+      <span>ล้างสาย (Clear)</span>
+    </button>
+  </div>
+
+  <!-- Bottom-Right Developer HUD ("Live Tracking") -->
+  <aside id="live-hud" class="fixed bottom-4 right-3 sm:right-4 z-20 w-64 sm:w-72 bg-slate-950/75 backdrop-blur-md border border-slate-700/80 rounded-2xl p-3 shadow-2xl pointer-events-auto opacity-0 transition-opacity duration-500 hidden md:block">
+    <div class="flex items-center justify-between border-b border-slate-800 pb-1.5 mb-2">
+      <div class="flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        <span class="font-mono-hud text-xs font-semibold text-slate-200 tracking-wide">Live Tracking</span>
+      </div>
+      <span id="hud-audio-status" class="font-mono-hud text-[10px] text-cyan-400">AUDIO ON</span>
+    </div>
+
+    <!-- Live Stats Line -->
+    <div id="hud-stats" class="font-mono-hud text-[11px] text-emerald-300 bg-slate-900/80 rounded-lg px-2 py-1 mb-2 border border-slate-800/80">
+      hands: 0 | strings: 0 | fps: 0
+    </div>
+
+    <!-- Scrolling Event Log -->
+    <div id="hud-log" class="hud-scroll font-mono-hud text-[10.5px] leading-relaxed text-slate-300 h-28 overflow-y-auto space-y-0.5 pr-1">
+      <div class="text-slate-500">&gt; System ready...</div>
+    </div>
+  </aside>
+
+  <!-- Toast / Status Notification Banner (Replaces alert) -->
+  <div id="toast-box" class="fixed top-20 left-1/2 -translate-x-1/2 z-40 pointer-events-none opacity-0 transition-all duration-300">
+    <div id="toast-msg" class="bg-slate-900/90 border border-cyan-400/50 text-cyan-100 text-xs sm:text-sm px-4 py-2 rounded-2xl shadow-xl backdrop-blur-md"></div>
+  </div>
+
+  <!-- Welcome Overlay -->
+  <div id="welcome-overlay" class="fixed inset-0 z-30 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-lg transition-opacity duration-500">
+    <div class="max-w-md w-full bg-slate-900/90 border border-cyan-500/30 rounded-3xl p-6 sm:p-8 shadow-[0_0_50px_rgba(34,211,238,0.15)] text-center space-y-5">
+      <div class="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-cyan-400/20 to-blue-600/30 border border-cyan-400/40 flex items-center justify-center shadow-inner">
+        <svg class="w-9 h-9 text-cyan-300" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3" />
+        </svg>
+      </div>
+
+      <div class="space-y-2">
+        <h1 class="text-2xl sm:text-3xl font-bold text-white tracking-tight">Air String Synth</h1>
+        <p class="text-sm text-slate-300 leading-relaxed">
+          เครื่องดนตรีสายอากาศด้วยกล้องเว็บแคม ยกมือ 2 ข้างเพื่อขึงสายเรืองแสง หรือจีบนิ้วโป้ง+นิ้วชี้ทั้ง 2 มือค้างไว้ 0.6 วิ เพื่อวางสายลอยกลางอากาศแล้วดีดเล่นได้เลย!
+        </p>
+      </div>
+
+      <!-- Quick Gesture Guide -->
+      <div class="grid grid-cols-2 gap-2.5 text-left text-xs bg-slate-950/60 p-3.5 rounded-2xl border border-slate-800">
+        <div class="space-y-0.5">
+          <div class="text-cyan-300 font-semibold">🙌 2 มือขึงสาย</div>
+          <div class="text-slate-400">ขยับใกล้-ไกลเพื่อเปลี่ยนโน้ต</div>
+        </div>
+        <div class="space-y-0.5">
+          <div class="text-emerald-300 font-semibold">🤏 จีบนิ้ว 2 ข้าง</div>
+          <div class="text-slate-400">ค้าง 0.6 วิ เพื่อปักหมุดสาย</div>
+        </div>
+      </div>
+
+      <!-- Action Buttons -->
+      <div class="space-y-3 pt-1">
+        <button id="btn-start-camera" class="btn-glow w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 active:scale-[0.98] text-white font-semibold text-sm sm:text-base transition cursor-pointer">
+          🎥 เริ่มใช้งานกล้อง & เสียง (Start Camera)
+        </button>
+
+        <button id="btn-start-demo" class="w-full py-3 px-5 rounded-2xl bg-slate-800/90 hover:bg-slate-700/90 active:scale-[0.98] text-slate-200 border border-slate-600/70 font-medium text-sm transition cursor-pointer">
+          🖱️ โหมดทดลองด้วยเมาส์ / สัมผัส (Demo Mode)
+        </button>
+      </div>
+
+      <p id="camera-error-msg" class="text-xs text-rose-400 hidden"></p>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * ============================================================================
+     * AIR STRING SYNTH — Webcam Hand-Tracking Musical Instrument
+     * ============================================================================
+     * Features:
+     * 1. MediaPipe Hands real-time 2-hand tracking on mirrored full-screen canvas.
+     * 2. Web Audio API procedural plucked string synthesizer (Harp / Synth / Guitar)
+     *    with resonant lowpass filter envelope & stereo ping-pong delay.
+     * 3. Live hand-to-hand glowing string with dynamic pitch + pinch-to-pin gesture.
+     * 4. Floating pinned strings with damped sinusoidal wave physics & spark particles.
+     * 5. Demo mode (Mouse/Touch) fallback for playing without a webcam.
+     */
+
+    // ---------------------------------------------------------------------------
+    // 1. MUSICAL SCALES & NOTE DEFINITIONS
+    // ---------------------------------------------------------------------------
+    const SCALES = {
+      pentatonic: [
+        { name: 'C-4', freq: 261.63 },
+        { name: 'D-4', freq: 293.66 },
+        { name: 'E-4', freq: 329.63 },
+        { name: 'G-4', freq: 392.00 },
+        { name: 'A-4', freq: 440.00 },
+        { name: 'C-5', freq: 523.25 },
+        { name: 'D-5', freq: 587.33 },
+        { name: 'E-5', freq: 659.25 },
+      ],
+      major: [
+        { name: 'C-4', freq: 261.63 },
+        { name: 'D-4', freq: 293.66 },
+        { name: 'E-4', freq: 329.63 },
+        { name: 'F-4', freq: 349.23 },
+        { name: 'G-4', freq: 392.00 },
+        { name: 'A-4', freq: 440.00 },
+        { name: 'B-4', freq: 493.88 },
+        { name: 'C-5', freq: 523.25 },
+      ],
+      minor: [
+        { name: 'A-3', freq: 220.00 },
+        { name: 'B-3', freq: 246.94 },
+        { name: 'C-4', freq: 261.63 },
+        { name: 'D-4', freq: 293.66 },
+        { name: 'E-4', freq: 329.63 },
+        { name: 'F-4', freq: 349.23 },
+        { name: 'G-4', freq: 392.00 },
+        { name: 'A-4', freq: 440.00 },
+      ]
+    };
+
+    // MediaPipe Hand Skeleton Connections (21 landmarks)
+    const HAND_CONNECTIONS = [
+      [0,1],[1,2],[2,3],[3,4],       // Thumb
+      [0,5],[5,6],[6,7],[7,8],       // Index
+      [5,9],[9,10],[10,11],[11,12],  // Middle
+      [9,13],[13,14],[14,15],[15,16],// Ring
+      [13,17],[17,18],[18,19],[19,20],// Pinky
+      [0,17]                         // Palm base
+    ];
+
+    // Fingertip landmark indices used for plucking strings
+    const PLUCK_FINGERS = [8, 12, 16]; // Index, Middle, Ring tips
+
+    // ---------------------------------------------------------------------------
+    // 2. WEB AUDIO API SYNTHESIZER
+    // ---------------------------------------------------------------------------
+    class AirSynthesizer {
+      constructor() {
+        this.ctx = null;
+        this.masterGain = null;
+        this.delayL = null;
+        this.delayR = null;
+        this.preset = 'harp';
+      }
+
+      init() {
+        if (!this.ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          this.ctx = new AudioCtx();
+
+          // Master output with subtle compressor to prevent clipping
+          const compressor = this.ctx.createDynamicsCompressor();
+          compressor.threshold.setValueAtTime(-14, this.ctx.currentTime);
+          compressor.ratio.setValueAtTime(6, this.ctx.currentTime);
+
+          this.masterGain = this.ctx.createGain();
+          this.masterGain.gain.setValueAtTime(0.75, this.ctx.currentTime);
+
+          // Dreamy stereo delay/echo network
+          this.delayL = this.ctx.createDelay(1.0);
+          this.delayR = this.ctx.createDelay(1.0);
+          this.delayL.delayTime.setValueAtTime(0.24, this.ctx.currentTime);
+          this.delayR.delayTime.setValueAtTime(0.36, this.ctx.currentTime);
+
+          const fbL = this.ctx.createGain();
+          const fbR = this.ctx.createGain();
+          fbL.gain.setValueAtTime(0.28, this.ctx.currentTime);
+          fbR.gain.setValueAtTime(0.25, this.ctx.currentTime);
+
+          const wetFilter = this.ctx.createBiquadFilter();
+          wetFilter.type = 'lowpass';
+          wetFilter.frequency.setValueAtTime(2200, this.ctx.currentTime);
+
+          const wetGain = this.ctx.createGain();
+          wetGain.gain.setValueAtTime(0.26, this.ctx.currentTime);
+
+          const merger = this.ctx.createChannelMerger(2);
+
+          // Connect feedback loop
+          this.delayL.connect(fbL);
+          fbL.connect(this.delayR);
+          this.delayR.connect(fbR);
+          fbR.connect(wetFilter);
+          wetFilter.connect(this.delayL);
+
+          this.delayL.connect(merger, 0, 0);
+          this.delayR.connect(merger, 0, 1);
+          merger.connect(wetGain);
+          wetGain.connect(compressor);
+
+          // Dry path
+          this.masterGain.connect(compressor);
+          this.masterGain.connect(this.delayL);
+
+          compressor.connect(this.ctx.destination);
+        }
+
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      }
+
+      pluck(freq, velocity = 0.8) {
+        if (!this.ctx) this.init();
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+
+        const now = this.ctx.currentTime;
+        const vel = Math.min(1, Math.max(0.25, velocity));
+
+        // Main oscillators
+        const osc1 = this.ctx.createOscillator();
+        const osc2 = this.ctx.createOscillator();
+        const filter = this.ctx.createBiquadFilter();
+        const env = this.ctx.createGain();
+
+        let duration = 1.8;
+
+        if (this.preset === 'harp') {
+          osc1.type = 'triangle';
+          osc2.type = 'sine';
+          osc1.frequency.setValueAtTime(freq, now);
+          osc2.frequency.setValueAtTime(freq * 2, now); // Shimmering octave harmonic
+          filter.type = 'lowpass';
+          filter.Q.setValueAtTime(2.2, now);
+          filter.frequency.setValueAtTime(freq * 6, now);
+          filter.frequency.exponentialRampToValueAtTime(Math.max(300, freq * 1.4), now + 1.1);
+          duration = 2.0;
+        } else if (this.preset === 'synth') {
+          osc1.type = 'sawtooth';
+          osc2.type = 'triangle';
+          osc1.frequency.setValueAtTime(freq, now);
+          osc2.frequency.setValueAtTime(freq * 1.005, now); // Slight detune chorus
+          filter.type = 'lowpass';
+          filter.Q.setValueAtTime(4.5, now);
+          filter.frequency.setValueAtTime(freq * 8, now);
+          filter.frequency.exponentialRampToValueAtTime(Math.max(250, freq * 1.2), now + 0.85);
+          duration = 1.5;
+        } else {
+          // Guitar-like warm pluck
+          osc1.type = 'sawtooth';
+          osc2.type = 'triangle';
+          osc1.frequency.setValueAtTime(freq, now);
+          osc2.frequency.setValueAtTime(freq * 0.5, now);
+          filter.type = 'lowpass';
+          filter.Q.setValueAtTime(1.5, now);
+          filter.frequency.setValueAtTime(freq * 5, now);
+          filter.frequency.exponentialRampToValueAtTime(Math.max(220, freq * 1.1), now + 0.6);
+          duration = 1.3;
+        }
+
+        const osc2Gain = this.ctx.createGain();
+        osc2Gain.gain.setValueAtTime(this.preset === 'harp' ? 0.25 : 0.4, now);
+
+        // Pluck amplitude envelope
+        env.gain.setValueAtTime(0.0001, now);
+        env.gain.linearRampToValueAtTime(0.32 * vel, now + 0.012);
+        env.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+
+        osc1.connect(filter);
+        osc2.connect(osc2Gain);
+        osc2Gain.connect(filter);
+        filter.connect(env);
+        env.connect(this.masterGain);
+
+        osc1.start(now);
+        osc2.start(now);
+        osc1.stop(now + duration + 0.05);
+        osc2.stop(now + duration + 0.05);
+      }
+    }
+
+    // ---------------------------------------------------------------------------
+    // 3. GLOWING STRING & SPARK PARTICLE CLASSES
+    // ---------------------------------------------------------------------------
+    class AirString {
+      constructor(x1, y1, x2, y2, noteObj) {
+        this.x1 = x1;
+        this.y1 = y1;
+        this.x2 = x2;
+        this.y2 = y2;
+        this.note = noteObj;
+
+        // Wave physics state
+        this.amplitude = 0;       // Current vibration amplitude (px)
+        this.phase = 0;           // Sinusoidal phase
+        this.pluckRatio = 0.5;    // Where along the string it was plucked (0..1)
+        this.energy = 0;          // Glow intensity (0..1)
+        this.lastPluckTime = 0;   // Cooldown to prevent double-triggering
+      }
+
+      pluck(px, py, strength = 1.0) {
+        const now = performance.now();
+        if (now - this.lastPluckTime < 140) return false;
+        this.lastPluckTime = now;
+
+        // Compute projection ratio along segment
+        const dx = this.x2 - this.x1;
+        const dy = this.y2 - this.y1;
+        const lenSq = dx * dx + dy * dy || 1;
+        this.pluckRatio = Math.max(0.15, Math.min(0.85, ((px - this.x1) * dx + (py - this.y1) * dy) / lenSq));
+
+        this.amplitude = Math.min(34, 18 + strength * 16);
+        this.phase = 0;
+        this.energy = 1.0;
+        return true;
+      }
+
+      update(dt) {
+        if (this.amplitude > 0.05) {
+          this.phase += dt * 48; // Fast string oscillation
+          this.amplitude *= Math.pow(0.08, dt); // Smooth exponential damping
+        } else {
+          this.amplitude = 0;
+        }
+        if (this.energy > 0.01) {
+          this.energy *= Math.pow(0.12, dt);
+        } else {
+          this.energy = 0;
+        }
+      }
+
+      draw(ctx, isLive = false) {
+        const dx = this.x2 - this.x1;
+        const dy = this.y2 - this.y1;
+        const len = Math.hypot(dx, dy) || 1;
+        // Normal vector perpendicular to string
+        const nx = -dy / len;
+        const ny = dx / len;
+
+        const segments = 28;
+        const waveOffset = Math.sin(this.phase) * this.amplitude;
+
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        // Helper to trace the vibrating string path
+        const tracePath = () => {
+          ctx.beginPath();
+          for (let i = 0; i <= segments; i++) {
+            const t = i / segments;
+            // Envelope peaks near pluck point & is 0 at endpoints
+            const env = Math.sin(Math.PI * t);
+            const disp = waveOffset * env;
+            const x = this.x1 + dx * t + nx * disp;
+            const y = this.y1 + dy * t + ny * disp;
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+        };
+
+        // Outer electric cyan/blue glow
+        tracePath();
+        ctx.shadowColor = isLive ? '#38bdf8' : '#22d3ee';
+        ctx.shadowBlur = 16 + this.energy * 26;
+        ctx.strokeStyle = isLive
+          ? `rgba(56, 189, 248, ${0.55 + this.energy * 0.45})`
+          : `rgba(34, 211, 238, ${0.5 + this.energy * 0.5})`;
+        ctx.lineWidth = isLive ? 5.5 : (4.5 + this.energy * 4);
+        ctx.stroke();
+
+        // Bright white core
+        tracePath();
+        ctx.shadowBlur = 8;
+        ctx.strokeStyle = `rgba(255, 255, 255, ${0.88 + this.energy * 0.12})`;
+        ctx.lineWidth = isLive ? 2.2 : (2.0 + this.energy * 1.4);
+        ctx.stroke();
+
+        // Anchor nodes at endpoints
+        const nodeRadius = isLive ? 5 : 4.5;
+        ctx.fillStyle = '#ffffff';
+        ctx.shadowColor = '#22d3ee';
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.arc(this.x1, this.y1, nodeRadius, 0, Math.PI * 2);
+        ctx.arc(this.x2, this.y2, nodeRadius, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Note Label above midpoint
+        const midX = (this.x1 + this.x2) / 2;
+        const midY = (this.y1 + this.y2) / 2 - 14;
+        ctx.shadowBlur = 6;
+        ctx.shadowColor = 'rgba(0,0,0,0.85)';
+        ctx.font = '600 13px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = this.energy > 0.2 ? '#ffffff' : '#bae6fd';
+        ctx.fillText(this.note.name, midX, midY);
+
+        ctx.restore();
+      }
+    }
+
+    class Spark {
+      constructor(x, y) {
+        this.x = x;
+        this.y = y;
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 40 + Math.random() * 140;
+        this.vx = Math.cos(angle) * speed;
+        this.vy = Math.sin(angle) * speed;
+        this.life = 1.0;
+        this.size = 1.8 + Math.random() * 2.5;
+      }
+
+      update(dt) {
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+        this.vx *= Math.pow(0.25, dt);
+        this.vy *= Math.pow(0.25, dt);
+        this.life -= dt * 2.2;
+      }
+
+      draw(ctx) {
+        if (this.life <= 0) return;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, this.life);
+        ctx.fillStyle = '#e0f2fe';
+        ctx.shadowColor = '#22d3ee';
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.size * this.life, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // ---------------------------------------------------------------------------
+    // 4. APPLICATION STATE & DOM REFERENCES
+    // ---------------------------------------------------------------------------
+    const videoEl = document.getElementById('webcam-video');
+    const canvas = document.getElementById('stage-canvas');
+    const ctx = canvas.getContext('2d');
+
+    const welcomeOverlay = document.getElementById('welcome-overlay');
+    const topBar = document.getElementById('top-bar');
+    const bottomToolbar = document.getElementById('bottom-toolbar');
+    const liveHud = document.getElementById('live-hud');
+    const modeBadge = document.getElementById('mode-badge');
+    const hudStats = document.getElementById('hud-stats');
+    const hudLog = document.getElementById('hud-log');
+    const cameraErrorMsg = document.getElementById('camera-error-msg');
+    const toastBox = document.getElementById('toast-box');
+    const toastMsg = document.getElementById('toast-msg');
+
+    const synth = new AirSynthesizer();
+
+    const state = {
+      mode: 'idle', // 'camera' | 'demo'
+      scaleKey: 'pentatonic',
+      hands: [], // Array of latest MediaPipe hand landmarks
+      pinnedStrings: [],
+      liveString: null,
+      sparks: [],
+      prevFingers: new Map(), // key: "handIdx_lmIdx" -> {x, y}
+      pointer: { active: false, x: 0, y: 0, prevX: 0, prevY: 0 },
+      pinchStartTime: null,
+      pinchPinnedThisHold: false,
+      lastHandCount: 0,
+      fps: 0,
+      frameCount: 0,
+      lastFpsTime: performance.now(),
+      lastFrameTime: performance.now(),
+      cameraInstance: null,
+      handsDetector: null,
+    };
+
+    // ---------------------------------------------------------------------------
+    // 5. UTILITY FUNCTIONS (HUD, Toast, Geometry)
+    // ---------------------------------------------------------------------------
+    let toastTimer = null;
+    function showToast(message) {
+      toastMsg.textContent = message;
+      toastBox.classList.remove('opacity-0');
+      toastBox.classList.add('opacity-100');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toastBox.classList.remove('opacity-100');
+        toastBox.classList.add('opacity-0');
+      }, 2400);
+    }
+
+    function logHud(text, colorClass = 'text-slate-300') {
+      const line = document.createElement('div');
+      line.className = colorClass;
+      const time = new Date().toLocaleTimeString('en-GB', { hour12: false, minute: '2-digit', second: '2-digit' });
+      line.textContent = `[${time}] ${text}`;
+      hudLog.appendChild(line);
+      // Keep last 28 entries
+      while (hudLog.children.length > 28) {
+        hudLog.removeChild(hudLog.firstChild);
+      }
+      hudLog.scrollTop = hudLog.scrollHeight;
+    }
+
+    function getNoteByDistance(distPx) {
+      const scale = SCALES[state.scaleKey] || SCALES.pentatonic;
+      const minDist = Math.min(canvas.width, canvas.height) * 0.14;
+      const maxDist = Math.min(canvas.width, canvas.height) * 0.68;
+      // Shorter string = higher pitch (like a real harp/guitar!)
+      const norm = 1 - Math.max(0, Math.min(1, (distPx - minDist) / (maxDist - minDist)));
+      const idx = Math.min(scale.length - 1, Math.floor(norm * scale.length));
+      return scale[idx];
+    }
+
+    // Segment intersection check for plucking detection
+    function segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
+      const ccw = (p1x, p1y, p2x, p2y, p3x, p3y) =>
+        (p3y - p1y) * (p2x - p1x) > (p2y - p1y) * (p3x - p1x);
+      return (
+        ccw(ax, ay, cx, cy, dx, dy) !== ccw(bx, by, cx, cy, dx, dy) &&
+        ccw(ax, ay, bx, by, cx, cy) !== ccw(ax, ay, bx, by, dx, dy)
+      );
+    }
+
+    function spawnSparks(x, y, count = 10) {
+      for (let i = 0; i < count; i++) {
+        state.sparks.push(new Spark(x, y));
+      }
+    }
+
+    // ---------------------------------------------------------------------------
+    // 6. STRING MANAGEMENT (Spawn 4, Add 1, Clear)
+    // ---------------------------------------------------------------------------
+    function spawnFourStrings() {
+      state.pinnedStrings = [];
+      const scale = SCALES[state.scaleKey] || SCALES.pentatonic;
+      const marginX = canvas.width * 0.2;
+      const startY = canvas.height * 0.30;
+      const stepY = (canvas.height * 0.42) / 3;
+
+      for (let i = 0; i < 4; i++) {
+        const y = startY + i * stepY;
+        const note = scale[i % scale.length];
+        state.pinnedStrings.push(new AirString(marginX, y, canvas.width - marginX, y, note));
+      }
+      logHud('Spawned 4 Air Harp strings', 'text-cyan-300');
+      showToast('วางสาย Air Harp 4 เส้นแล้ว ลองใช้นิ้วปัดผ่านสายได้เลย!');
+    }
+
+    function addOneString() {
+      const scale = SCALES[state.scaleKey] || SCALES.pentatonic;
+      const idx = state.pinnedStrings.length % scale.length;
+      const note = scale[idx];
+      const y = canvas.height * (0.25 + Math.random() * 0.5);
+      const marginX = canvas.width * (0.18 + Math.random() * 0.08);
+      state.pinnedStrings.push(new AirString(marginX, y, canvas.width - marginX, y, note));
+      logHud(`String added: ${note.name}`, 'text-cyan-300');
+    }
+
+    function clearStrings() {
+      state.pinnedStrings = [];
+      logHud('Cleared all pinned strings', 'text-rose-300');
+      showToast('ล้างสายทั้งหมดแล้ว');
+    }
+
+    // ---------------------------------------------------------------------------
+    // 7. MEDIAPIPE HANDS & CAMERA INITIALIZATION
+    // ---------------------------------------------------------------------------
+    function onHandsResults(results) {
+      state.hands = results.multiHandLandmarks || [];
+      if (state.hands.length !== state.lastHandCount) {
+        state.lastHandCount = state.hands.length;
+        logHud(`${state.hands.length} hand${state.hands.length === 1 ? '' : 's'} detected`, 'text-emerald-300');
+      }
+    }
+
+    async function startCameraMode() {
+      try {
+        synth.init();
+        cameraErrorMsg.classList.add('hidden');
+        document.getElementById('btn-start-camera').textContent = '⏳ กำลังเปิดกล้อง...';
+
+        if (!state.handsDetector) {
+          state.handsDetector = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+          });
+          state.handsDetector.setOptions({
+            maxNumHands: 2,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.65,
+            minTrackingConfidence: 0.6
+          });
+          state.handsDetector.onResults(onHandsResults);
+        }
+
+        if (!state.cameraInstance) {
+          state.cameraInstance = new Camera(videoEl, {
+            onFrame: async () => {
+              if (state.mode === 'camera' && state.handsDetector) {
+                await state.handsDetector.send({ image: videoEl });
+              }
+            },
+            width: 1280,
+            height: 720
+          });
+        }
+
+        await state.cameraInstance.start();
+        state.mode = 'camera';
+        modeBadge.textContent = 'CAM LIVE';
+        enterAppUI();
+        logHud('Camera & MediaPipe Hands started', 'text-cyan-300');
+        showToast('เปิดกล้องสำเร็จ! ยกมือ 2 ข้างเพื่อสร้างสาย หรือกดวางสาย 4 เส้น');
+      } catch (err) {
+        console.error(err);
+        document.getElementById('btn-start-camera').textContent = '🎥 เริ่มใช้งานกล้อง & เสียง (Start Camera)';
+        cameraErrorMsg.textContent = 'ไม่สามารถเข้าถึงกล้องได้ กรุณาอนุญาตสิทธิ์กล้อง หรือลองใช้ "โหมดทดลองด้วยเมาส์" แทนครับ';
+        cameraErrorMsg.classList.remove('hidden');
+      }
+    }
+
+    function startDemoMode() {
+      synth.init();
+      state.mode = 'demo';
+      modeBadge.textContent = 'DEMO';
+      enterAppUI();
+      if (state.pinnedStrings.length === 0) {
+        spawnFourStrings();
+      }
+      logHud('Demo Mode (Mouse/Touch) enabled', 'text-amber-300');
+      showToast('โหมดทดลอง: ลากเมาส์หรือนิ้วผ่านสายเพื่อดีดเสียง!');
+    }
+
+    function enterAppUI() {
+      welcomeOverlay.classList.add('opacity-0', 'pointer-events-none');
+      topBar.classList.remove('opacity-0');
+      bottomToolbar.classList.remove('opacity-0');
+      liveHud.classList.remove('opacity-0');
+    }
+
+    // ---------------------------------------------------------------------------
+    // 8. PLUCKING & GESTURE LOGIC
+    // ---------------------------------------------------------------------------
+    function checkPluckSegment(x1, y1, x2, y2) {
+      const speed = Math.hypot(x2 - x1, y2 - y1);
+      if (speed < 2.5) return;
+
+      const strength = Math.min(1.0, speed / 35);
+
+      for (const str of state.pinnedStrings) {
+        if (segmentsIntersect(x1, y1, x2, y2, str.x1, str.y1, str.x2, str.y2)) {
+          if (str.pluck(x2, y2, strength)) {
+            synth.pluck(str.note.freq, 0.55 + strength * 0.45);
+            spawnSparks(x2, y2, 12);
+            logHud(`Pluck: ${str.note.name} (${str.note.freq.toFixed(1)} Hz)`, 'text-cyan-200');
+          }
+        }
+      }
+    }
+
+    function processHands(now) {
+      const w = canvas.width;
+      const h = canvas.height;
+
+      // 1) Track fingertips for plucking pinned strings
+      const activeKeys = new Set();
+      state.hands.forEach((landmarks, handIdx) => {
+        for (const lmIdx of PLUCK_FINGERS) {
+          const lm = landmarks[lmIdx];
+          // Mirror X coordinate
+          const x = (1 - lm.x) * w;
+          const y = lm.y * h;
+          const key = `${handIdx}_${lmIdx}`;
+          activeKeys.add(key);
+
+          const prev = state.prevFingers.get(key);
+          if (prev) {
+            checkPluckSegment(prev.x, prev.y, x, y);
+          }
+          state.prevFingers.set(key, { x, y });
+        }
+      });
+
+      // Clean up stale finger positions
+      for (const key of state.prevFingers.keys()) {
+        if (!activeKeys.has(key)) state.prevFingers.delete(key);
+      }
+
+      // 2) Live Hand-to-Hand String when 2 hands are visible
+      if (state.hands.length >= 2) {
+        const h1 = state.hands[0];
+        const h2 = state.hands[1];
+
+        const x1 = (1 - h1[8].x) * w;
+        const y1 = h1[8].y * h;
+        const x2 = (1 - h2[8].x) * w;
+        const y2 = h2[8].y * h;
+
+        const dist = Math.hypot(x2 - x1, y2 - y1);
+        const note = getNoteByDistance(dist);
+
+        if (!state.liveString) {
+          state.liveString = new AirString(x1, y1, x2, y2, note);
+        } else {
+          state.liveString.x1 = x1;
+          state.liveString.y1 = y1;
+          state.liveString.x2 = x2;
+          state.liveString.y2 = y2;
+          state.liveString.note = note;
+        }
+
+        // Check if BOTH hands are pinching (Thumb tip 4 close to Index tip 8)
+        const pinchDist1 = Math.hypot((h1[4].x - h1[8].x) * w, (h1[4].y - h1[8].y) * h);
+        const pinchDist2 = Math.hypot((h2[4].x - h2[8].x) * w, (h2[4].y - h2[8].y) * h);
+        const pinchThreshold = Math.min(w, h) * 0.065;
+
+        if (pinchDist1 < pinchThreshold && pinchDist2 < pinchThreshold) {
+          if (!state.pinchStartTime) {
+            state.pinchStartTime = now;
+            state.pinchPinnedThisHold = false;
+          } else if (!state.pinchPinnedThisHold && now - state.pinchStartTime >= 600) {
+            // Pin the string into mid-air!
+            const pinned = new AirString(x1, y1, x2, y2, note);
+            pinned.pluck((x1 + x2) / 2, (y1 + y2) / 2, 0.9);
+            state.pinnedStrings.push(pinned);
+            synth.pluck(note.freq, 0.85);
+            spawnSparks((x1 + x2) / 2, (y1 + y2) / 2, 16);
+            logHud(`String pinned: ${note.name}`, 'text-emerald-300');
+            showToast(`ปักหมุดสาย ${note.name} กลางอากาศแล้ว!`);
+            state.pinchPinnedThisHold = true;
+          }
+        } else {
+          state.pinchStartTime = null;
+          state.pinchPinnedThisHold = false;
+        }
+      } else {
+        state.liveString = null;
+        state.pinchStartTime = null;
+        state.pinchPinnedThisHold = false;
+      }
+    }
+
+    // ---------------------------------------------------------------------------
+    // 9. RENDERING (Video, MediaPipe Skeleton, Strings, Sparks, Pinch Ring)
+    // ---------------------------------------------------------------------------
+    function drawHandSkeleton(landmarks) {
+      const w = canvas.width;
+      const h = canvas.height;
+
+      ctx.save();
+      // Red connecting lines (Classic MediaPipe style)
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.9)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      for (const [startIdx, endIdx] of HAND_CONNECTIONS) {
+        const p1 = landmarks[startIdx];
+        const p2 = landmarks[endIdx];
+        ctx.moveTo((1 - p1.x) * w, p1.y * h);
+        ctx.lineTo((1 - p2.x) * w, p2.y * h);
+      }
+      ctx.stroke();
+
+      // Bright green landmark dots
+      ctx.fillStyle = '#22c55e';
+      ctx.shadowColor = '#4ade80';
+      ctx.shadowBlur = 6;
+      for (let i = 0; i < landmarks.length; i++) {
+        const lm = landmarks[i];
+        const x = (1 - lm.x) * w;
+        const y = lm.y * h;
+        const isTip = (i === 4 || i === 8 || i === 12 || i === 16 || i === 20);
+        ctx.beginPath();
+        ctx.arc(x, y, isTip ? 4.5 : 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function drawBackground() {
+      const w = canvas.width;
+      const h = canvas.height;
+
+      if (state.mode === 'camera' && videoEl.readyState >= 2) {
+        // Draw mirrored webcam video filling viewport (cover fit)
+        const vRatio = videoEl.videoWidth / videoEl.videoHeight;
+        const cRatio = w / h;
+        let drawW, drawH, offsetX, offsetY;
+
+        if (cRatio > vRatio) {
+          drawW = w;
+          drawH = w / vRatio;
+          offsetX = 0;
+          offsetY = (h - drawH) / 2;
+        } else {
+          drawH = h;
+          drawW = h * vRatio;
+          offsetX = (w - drawW) / 2;
+          offsetY = 0;
+        }
+
+        ctx.save();
+        ctx.translate(w, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(videoEl, offsetX, offsetY, drawW, drawH);
+        ctx.restore();
+
+        // Subtle dark vignette for glowing string contrast
+        ctx.fillStyle = 'rgba(5, 8, 20, 0.25)';
+        ctx.fillRect(0, 0, w, h);
+      } else {
+        // Rich dark gradient background for Demo Mode
+        const grad = ctx.createRadialGradient(w / 2, h / 2, 40, w / 2, h / 2, Math.max(w, h) * 0.75);
+        grad.addColorStop(0, '#0f172a');
+        grad.addColorStop(1, '#020617');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+
+        // Subtle engineering grid
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.06)';
+        ctx.lineWidth = 1;
+        const gridSize = 48;
+        ctx.beginPath();
+        for (let x = 0; x < w; x += gridSize) {
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, h);
+        }
+        for (let y = 0; y < h; y += gridSize) {
+          ctx.moveTo(0, y);
+          ctx.lineTo(w, y);
+        }
+        ctx.stroke();
+      }
+    }
+
+    function drawPinchProgress(now) {
+      if (!state.pinchStartTime || state.pinchPinnedThisHold || !state.liveString) return;
+      const progress = Math.min(1, (now - state.pinchStartTime) / 600);
+      const midX = (state.liveString.x1 + state.liveString.x2) / 2;
+      const midY = (state.liveString.y1 + state.liveString.y2) / 2;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(midX, midY, 22, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 4;
+      ctx.shadowColor = '#34d399';
+      ctx.shadowBlur = 12;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function animate(now) {
+      const dt = Math.min(0.05, (now - state.lastFrameTime) / 1000);
+      state.lastFrameTime = now;
+
+      // FPS counter
+      state.frameCount++;
+      if (now - state.lastFpsTime >= 500) {
+        state.fps = Math.round((state.frameCount * 1000) / (now - state.lastFpsTime));
+        state.frameCount = 0;
+        state.lastFpsTime = now;
+        const totalStrings = state.pinnedStrings.length + (state.liveString ? 1 : 0);
+        hudStats.textContent = `hands: ${state.hands.length} | strings: ${totalStrings} | fps: ${state.fps}`;
+      }
+
+      drawBackground();
+
+      if (state.mode === 'camera') {
+        processHands(now);
+        for (const landmarks of state.hands) {
+          drawHandSkeleton(landmarks);
+        }
+      }
+
+      // Update & draw pinned strings
+      for (const str of state.pinnedStrings) {
+        str.update(dt);
+        str.draw(ctx, false);
+      }
+
+      // Draw live hand-to-hand string
+      if (state.liveString) {
+        state.liveString.update(dt);
+        state.liveString.draw(ctx, true);
+        drawPinchProgress(now);
+      }
+
+      // Update & draw spark particles
+      for (let i = state.sparks.length - 1; i >= 0; i--) {
+        const sp = state.sparks[i];
+        sp.update(dt);
+        sp.draw(ctx);
+        if (sp.life <= 0) state.sparks.splice(i, 1);
+      }
+
+      requestAnimationFrame(animate);
+    }
+
+    // ---------------------------------------------------------------------------
+    // 10. EVENT LISTENERS (Resize, Mouse/Touch Demo, UI Controls)
+    // ---------------------------------------------------------------------------
+    function resizeCanvas() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resizeCanvas);
+
+    // Mouse / Touch strumming support (works in both Demo and Camera mode!)
+    function handlePointerMove(x, y) {
+      if (!state.pointer.active) {
+        state.pointer.active = true;
+        state.pointer.prevX = x;
+        state.pointer.prevY = y;
+        return;
+      }
+      checkPluckSegment(state.pointer.prevX, state.pointer.prevY, x, y);
+      state.pointer.prevX = x;
+      state.pointer.prevY = y;
+    }
+
+    canvas.addEventListener('mousemove', (e) => {
+      if (state.mode === 'idle') return;
+      handlePointerMove(e.clientX, e.clientY);
+    });
+    canvas.addEventListener('mouseleave', () => {
+      state.pointer.active = false;
+    });
+
+    canvas.addEventListener('touchstart', (e) => {
+      if (state.mode === 'idle') return;
+      const t = e.touches[0];
+      state.pointer.active = true;
+      state.pointer.prevX = t.clientX;
+      state.pointer.prevY = t.clientY;
+    }, { passive: true });
+
+    canvas.addEventListener('touchmove', (e) => {
+      if (state.mode === 'idle') return;
+      const t = e.touches[0];
+      handlePointerMove(t.clientX, t.clientY);
+    }, { passive: true });
+
+    canvas.addEventListener('touchend', () => {
+      state.pointer.active = false;
+    });
+
+    // UI Buttons
+    document.getElementById('btn-start-camera').addEventListener('click', startCameraMode);
+    document.getElementById('btn-start-demo').addEventListener('click', startDemoMode);
+    document.getElementById('btn-spawn-4').addEventListener('click', spawnFourStrings);
+    document.getElementById('btn-add-1').addEventListener('click', addOneString);
+    document.getElementById('btn-clear').addEventListener('click', clearStrings);
+
+    document.getElementById('preset-select').addEventListener('change', (e) => {
+      synth.preset = e.target.value;
+      logHud(`Sound preset: ${synth.preset}`, 'text-amber-300');
+    });
+
+    document.getElementById('scale-select').addEventListener('change', (e) => {
+      state.scaleKey = e.target.value;
+      logHud(`Scale changed: ${state.scaleKey}`, 'text-amber-300');
+    });
+
+    document.getElementById('btn-toggle-mode').addEventListener('click', () => {
+      if (state.mode === 'camera') {
+        state.mode = 'demo';
+        state.hands = [];
+        state.liveString = null;
+        modeBadge.textContent = 'DEMO';
+        showToast('สลับเป็นโหมดทดลอง (Mouse / Touch)');
+      } else {
+        startCameraMode();
+      }
+    });
+
+    // Initialize canvas and start animation loop on window load
+    window.onload = () => {
+      resizeCanvas();
+      requestAnimationFrame(animate);
+    };
+  </script>
+</body>
+</html>
